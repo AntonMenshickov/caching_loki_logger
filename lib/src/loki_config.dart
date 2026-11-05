@@ -11,6 +11,9 @@ class LokiConfig {
   /// Custom labels to attach to all logs
   final Map<String, String>? labels;
 
+  /// Structured metadata to attach to all logs
+  final Map<String, String>? metadata;
+
   /// Timeout for requests to Grafana Loki in milliseconds
   final int? timeout;
 
@@ -27,6 +30,7 @@ class LokiConfig {
     required this.batchQueueOptions,
     this.replaceTimestamp = true,
     this.labels,
+    this.metadata,
     this.timeout,
     this.basicAuth,
     this.bearerToken,

@@ -14,9 +14,11 @@ class LokiClient {
 
   /// Map of labels to be added to each log
   final Map<String, String> _labels = {};
+  final Map<String, String> _metadata = {};
 
   LokiClient({required this.config}) {
     _labels.addAll(config.labels ?? {});
+    _metadata.addAll(config.metadata ?? {});
     _batchQueue = ReliableBatchQueue(
       config.batchQueueOptions,
       LokiSender(config: config),
@@ -36,6 +38,7 @@ class LokiClient {
   /// [time] is an optional timestamp (current time used if not provided)
   /// [loggerName] is an optional logger name
   /// [customLabels] allows adding custom labels to this specific log
+  /// [metadata] adds structured metadata to this specific log
   void log({
     required String level,
     required String message,
@@ -44,6 +47,7 @@ class LokiClient {
     DateTime? time,
     String? loggerName,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   }) {
     final timestamp =
         config.replaceTimestamp ? DateTime.now() : (time ?? DateTime.now());
@@ -63,6 +67,7 @@ class LokiClient {
       timestamp: nanoseconds,
       message: fullMessage,
       labels: _prepareLabels(level, loggerName, customLabels),
+      metadata: _prepareMetadata(metadata),
     );
 
     _batchQueue.addEvent(entry);
@@ -94,6 +99,11 @@ class LokiClient {
     return allLabels;
   }
 
+  Map<String, String>? _prepareMetadata(Map<String, String>? customMetadata) {
+    final allMetadata = <String, String>{..._metadata, ...?customMetadata};
+    return allMetadata.isEmpty ? null : allMetadata;
+  }
+
   /// Adds labels to the logger
   void addLabels(Map<String, String> labels) {
     _labels.addAll(labels);
@@ -107,6 +117,21 @@ class LokiClient {
   /// Removes a specific label from the logger
   void removeLabel(String key) {
     _labels.remove(key);
+  }
+
+  /// Adds or updates structured metadata on subsequent log entries
+  void addMetadata(Map<String, String> metadata) {
+    _metadata.addAll(metadata);
+  }
+
+  /// Removes all structured metadata
+  void resetMetadata() {
+    _metadata.clear();
+  }
+
+  /// Removes a specific metadata field
+  void removeMetadata(String key) {
+    _metadata.remove(key);
   }
 
   ///on fail returns error. on success returns null
@@ -125,12 +150,14 @@ class LokiClient {
   /// Disposes resources used by this logger
   Future<void> dispose() async {
     _labels.clear();
+    _metadata.clear();
     await _batchQueue.close();
   }
 
   /// Closes the underlying batch queue and its database.
   Future<void> close() async {
     _labels.clear();
+    _metadata.clear();
     await _batchQueue.close();
   }
 }

@@ -71,11 +71,14 @@ final logger = LokiLogger(
   config: LokiConfig(
     host: 'https://loki.example.com',
     labels: {'app': 'my_app', 'environment': 'production'},
-    batching: true,
-    interval: 10,
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+    ),
   ),
 );
 
+await logger.init();
 logger.i('User logged in');
 ```
 
@@ -112,18 +115,18 @@ await logger.close();
 For automatic discovery, provide a `LokiIsolateNameServer` adapter to each
 logger instance and use the same `isolateName`. Flutter apps can implement this
 interface with `dart:ui`'s `IsolateNameServer`. Connected facades retain the
-same logging methods and forward Loki writes and label updates to the owning
-logger isolate. Set a different `isolateLabel` on each facade to include that
-source name in the Loki `isolate` label. This label is applied automatically
-and takes precedence over a custom label with the same key. Local filtering and
-The default console printers also display it beside the logger name. Local filtering and
-output are still performed in each calling isolate. Like `IsolatedHive`, this
-uses Dart isolate ports and shares a backend
-only where the registry can see that port (typically isolates in the same
+same logging methods and forward Loki writes plus label and metadata updates to
+the owning logger isolate. Set a different `isolateLabel` on each facade to
+include that source name as the `isolate` structured metadata field. It takes
+precedence over an `isolate` value in configured or per-call metadata. The
+default console printers also display it beside the logger name. Local
+filtering and output are still performed in each calling isolate. Like
+`IsolatedHive`, this uses Dart isolate ports and shares a backend only where
+the registry can see that port (typically isolates in the same
 Flutter engine). Separate Flutter engines, including background plugins that
 start their own engine, cannot discover or directly share this port; they need
 an application-provided native/platform bridge. Without `multiThreaded: true`,
-existing behavior is unchanged.
+the logger continues to use its default single-isolate execution mode.
 
 ### Using LokiClient Directly
 
@@ -132,13 +135,18 @@ final lokiClient = LokiClient(
   config: LokiConfig(
     host: 'https://loki.example.com',
     labels: {'app': 'my_app'},
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+    ),
   ),
 );
 
+await lokiClient.init();
 lokiClient.log(
   level: 'info',
   message: 'User action',
-  customLabels: {'user_id': '12345'},
+  metadata: {'user_id': '12345'},
 );
 
 // Don't forget to dispose when done
@@ -173,11 +181,14 @@ LokiLogger.level = Level.info;
 ```dart
 LokiConfig(
   host: 'https://loki.example.com',  // Required
-  interval: 10,                       // Seconds between batch sends
-  batching: true,                     // Enable/disable batching
-  clearOnError: false,                // Whether to discard logs on error
+  batchQueueOptions: ReliableBatchQueueOptions(
+    storagePath: '/path/to/app/documents',
+    batchSize: 500,
+    flushInterval: Duration(seconds: 10),
+  ),
   replaceTimestamp: true,             // Replace log timestamps with current time
-  labels: {'app': 'my_app'},          // Global labels
+  labels: {'app': 'my_app'},          // Stable stream labels
+  metadata: {'deviceId': 'device-123'}, // Structured metadata for each entry
   timeout: 5000,                      // Request timeout in milliseconds
   basicAuth: 'username:password',     // Basic auth credentials
 );
@@ -185,33 +196,33 @@ LokiConfig(
 
 ### Dynamic Label Management
 
-You can add, remove, or reset labels at runtime. This is useful for adding contextual information like user IDs, session IDs, or other dynamic metadata:
+You can add, remove, or reset labels at runtime. Reserve labels for stable
+dimensions; use structured metadata for changing identifiers and context:
 
 ```dart
 final logger = LokiLogger(
   config: LokiConfig(
     host: 'https://loki.example.com',
-    labels: {'app': 'my_app'},
+    labels: {'app': 'my_app', 'environment': 'production'},
   ),
 );
 
 // Add new labels (will be included in all subsequent logs)
 logger.addLabels({
-  'user_id': '12345',
-  'session_id': 'abc-def-ghi',
+  'serverCode': 'irk',
 });
 
-logger.i('User action logged'); // Includes user_id and session_id labels
+logger.i('Server action logged'); // Includes app, environment, and serverCode
 
 // Remove a specific label
-logger.removeLabel('session_id');
+logger.removeLabel('serverCode');
 
-logger.i('Another action'); // Only includes user_id label
+logger.i('Another action'); // Includes app and environment
 
 // Reset all labels (removes all labels added via addLabels or config)
 logger.resetLabels();
 
-logger.i('Final action'); // No additional labels
+logger.i('Final action'); // No application labels
 ```
 
 **Note:** Labels added via `addLabels()` persist across all subsequent log calls until removed or reset. You can also add one-time labels to individual log calls using the `customLabels` parameter:
@@ -220,11 +231,43 @@ logger.i('Final action'); // No additional labels
 logger.i('Special event', null, null, {'event_type': 'purchase'});
 ```
 
+### Persistent structured metadata
+
+Metadata is attached to each log entry, not to the Loki stream's label set. Use
+it for values that change often, such as device, driver, or task identifiers.
+Initial metadata can be set in `LokiConfig` and changed for subsequent entries:
+
+```dart
+final logger = LokiLogger(
+  config: LokiConfig(
+    host: 'https://loki.example.com',
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+    ),
+  ),
+);
+
+await logger.init();
+logger.addMetadata({'taskId': 'task-456'});
+logger.i('Task started');
+
+logger.removeMetadata('taskId');
+logger.resetMetadata(); // Clears config and runtime metadata
+await logger.dispose();
+```
+
+`addMetadata()` updates metadata for all later logs; `removeMetadata()` removes
+one field. `resetMetadata()` clears all fields, including those from
+`LokiConfig`. A per-call metadata map can be passed as the fifth optional
+argument to `LokiLogger` shorthand methods, after `customLabels`. When both
+global and per-call maps contain a key, the per-call value wins.
+
 ## Best Practices
 
 1. **Configure Appropriate Log Levels**: Use different levels for development and production
 2. **Use Batching in Production**: More efficient for high-volume logging
-3. **Add Contextual Information with Labels**: Enhance logs with metadata
+3. **Use labels for stable dimensions and metadata for changing context**
 4. **Include Error Objects and Stack Traces**: For better debugging
 5. **Dispose Resources**: Clean up when using LokiClient directly
 

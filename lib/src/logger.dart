@@ -28,7 +28,7 @@ class LokiLogger {
   /// The logger name
   final String? name;
 
-  /// Value added to the Loki `isolate` label for logs from this facade.
+  /// Value added to the Loki `isolate` metadata for logs from this facade.
   final String? isolateLabel;
 
   /// Configuration for the logger to connect to Loki Server
@@ -207,8 +207,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.trace, message, error, stackTrace, customLabels);
+    log(Level.trace, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log a debug message
@@ -217,8 +218,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.debug, message, error, stackTrace, customLabels);
+    log(Level.debug, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log an info message
@@ -227,8 +229,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.info, message, error, stackTrace, customLabels);
+    log(Level.info, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log a warning message
@@ -237,8 +240,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.warning, message, error, stackTrace, customLabels);
+    log(Level.warning, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log an error message
@@ -247,8 +251,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.error, message, error, stackTrace, customLabels);
+    log(Level.error, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log a fatal message
@@ -257,8 +262,9 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
-    log(Level.fatal, message, error, stackTrace, customLabels);
+    log(Level.fatal, message, error, stackTrace, customLabels, metadata);
   }
 
   /// Log a message at the specified level
@@ -268,6 +274,7 @@ class LokiLogger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   ]) {
     final event = LogEvent(
       level: level,
@@ -277,11 +284,12 @@ class LokiLogger {
       loggerName: name,
       isolateLabel: isolateLabel,
       customLabels: customLabels,
+      metadata: metadata,
     );
-    final lokiCustomLabels = event.customLabels == null && isolateLabel == null
+    final lokiMetadata = event.metadata == null && isolateLabel == null
         ? null
         : <String, String>{
-            ...?event.customLabels,
+            ...?event.metadata,
             if (isolateLabel != null) 'isolate': isolateLabel!,
           };
 
@@ -306,7 +314,8 @@ class LokiLogger {
         'timeMicros': event.time.microsecondsSinceEpoch,
         'loggerName': name,
         'isolateLabel': isolateLabel,
-        'customLabels': lokiCustomLabels,
+        'customLabels': event.customLabels,
+        'metadata': lokiMetadata,
       };
       _sendIsolateMessage(logMessage);
     } else if (_connectedSendPort != null) {
@@ -319,7 +328,8 @@ class LokiLogger {
         'timeMicros': event.time.microsecondsSinceEpoch,
         'loggerName': name,
         'isolateLabel': isolateLabel,
-        'customLabels': lokiCustomLabels,
+        'customLabels': event.customLabels,
+        'metadata': lokiMetadata,
       });
     } else if (_lokiClient != null) {
       _lokiClient.log(
@@ -329,7 +339,8 @@ class LokiLogger {
         stackTrace: stackTrace,
         time: event.time,
         loggerName: name,
-        customLabels: lokiCustomLabels,
+        customLabels: event.customLabels,
+        metadata: lokiMetadata,
       );
     }
   }
@@ -390,6 +401,39 @@ class LokiLogger {
       _sendIsolateMessage({'type': 'resetLabels'});
     } else {
       _lokiClient?.resetLabels();
+    }
+  }
+
+  /// Adds or updates structured metadata on all subsequent logs sent to Loki.
+  void addMetadata(Map<String, String> metadata) {
+    if (_connectedSendPort != null) {
+      _connectedSendPort?.send({'type': 'addMetadata', 'metadata': metadata});
+    } else if (multiThreaded && config != null) {
+      _sendIsolateMessage({'type': 'addMetadata', 'metadata': metadata});
+    } else {
+      _lokiClient?.addMetadata(metadata);
+    }
+  }
+
+  /// Removes a specific metadata field from subsequent logs.
+  void removeMetadata(String key) {
+    if (_connectedSendPort != null) {
+      _connectedSendPort?.send({'type': 'removeMetadata', 'key': key});
+    } else if (multiThreaded && config != null) {
+      _sendIsolateMessage({'type': 'removeMetadata', 'key': key});
+    } else {
+      _lokiClient?.removeMetadata(key);
+    }
+  }
+
+  /// Removes all configured and runtime metadata from subsequent logs.
+  void resetMetadata() {
+    if (_connectedSendPort != null) {
+      _connectedSendPort?.send({'type': 'resetMetadata'});
+    } else if (multiThreaded && config != null) {
+      _sendIsolateMessage({'type': 'resetMetadata'});
+    } else {
+      _lokiClient?.resetMetadata();
     }
   }
 

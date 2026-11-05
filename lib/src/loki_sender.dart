@@ -20,57 +20,32 @@ class LokiSender {
   Future<void> sendBatch(Iterable<EventMessage> messages) async {
     if (messages.isEmpty) return;
 
-    final batch = List<Map<String, dynamic>>.from(messages.map((e) => e.toJson()));
-
-    await _sendLogs(batch);
+    await _sendLogs(messages.toList());
   }
 
   /// Sends logs to Loki server
-  Future<void> _sendLogs(List<Map<String, dynamic>> logs) async {
+  Future<void> _sendLogs(List<EventMessage> logs) async {
     if (logs.isEmpty) return;
 
     try {
-      // Prepare streams for Loki API
-      final streams = logs.fold<Map<String, List<List<String>>>>({}, (
-        map,
-        log,
-      ) {
-        final Map<String, String> labelsMap = log['labels'];
-        final String labels = labelsMap.entries.map((e) => '${e.key}="${e.value}"').join(',');
-        final entry = <String>[log['timestamp'].toString(), log['message']];
-
-        if (!map.containsKey(labels)) {
-          map[labels] = [];
+      final streams = <String, _LokiStreamBatch>{};
+      for (final log in logs) {
+        final labels = _canonicalizeLabels(log.labels);
+        final streamKey = jsonEncode(labels);
+        final stream = streams.putIfAbsent(
+          streamKey,
+          () => _LokiStreamBatch(labels),
+        );
+        final value = <Object?>[log.timestamp.toString(), log.message];
+        final metadata = log.metadata;
+        if (metadata != null && metadata.isNotEmpty) {
+          value.add(Map<String, String>.of(metadata));
         }
-        map[labels]!.add(entry);
-        return map;
-      });
+        stream.values.add(value);
+      }
 
-      // Format for Loki API
-      final streamsData = streams.entries.map((entry) {
-        // Parse the label string into a proper Map
-        final labelStr = entry.key.substring(
-          0,
-          entry.key.length,
-        ); // Remove the surrounding braces
-        final labelPairs = labelStr.split(',');
-        final labelMap = <String, String>{};
-
-        for (final pair in labelPairs) {
-          final parts = pair.split('=');
-          if (parts.length == 2) {
-            // Extract key and value, removing quotes
-            final key = parts[0].trim();
-            final value = parts[1].trim();
-            // Remove surrounding quotes from value
-            final cleanValue = value.startsWith('"') && value.endsWith('"')
-                ? value.substring(1, value.length - 1)
-                : value;
-            labelMap[key] = cleanValue;
-          }
-        }
-
-        return {'stream': labelMap, 'values': entry.value};
+      final streamsData = streams.values.map((stream) {
+        return {'stream': stream.labels, 'values': stream.values};
       }).toList();
 
       final payload = {'streams': streamsData};
@@ -105,6 +80,20 @@ class LokiSender {
   }
 
   void _printError(String error) {
-    ConsoleOutput().output(PrettyPrinter().log(LogEvent(level: Level.error, message: error)));
+    ConsoleOutput().output(
+        PrettyPrinter().log(LogEvent(level: Level.error, message: error)));
   }
+
+  Map<String, String> _canonicalizeLabels(Map<String, String> labels) {
+    final entries = labels.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return Map<String, String>.fromEntries(entries);
+  }
+}
+
+class _LokiStreamBatch {
+  final Map<String, String> labels;
+  final List<List<Object?>> values = [];
+
+  _LokiStreamBatch(this.labels);
 }

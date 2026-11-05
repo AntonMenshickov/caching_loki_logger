@@ -95,6 +95,7 @@ class MockLokiClient extends _i1.Mock implements _i6.LokiClient {
     DateTime? time,
     String? loggerName,
     Map<String, String>? customLabels,
+    Map<String, String>? metadata,
   }) =>
       super.noSuchMethod(
         Invocation.method(
@@ -108,6 +109,7 @@ class MockLokiClient extends _i1.Mock implements _i6.LokiClient {
             #time: time,
             #loggerName: loggerName,
             #customLabels: customLabels,
+            #metadata: metadata,
           },
         ),
         returnValueForMissingStub: null,

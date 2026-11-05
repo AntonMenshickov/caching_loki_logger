@@ -10,6 +10,7 @@ class LogEvent {
   final String? loggerName;
   final String? isolateLabel;
   final Map<String, String>? customLabels;
+  final Map<String, String>? metadata;
 
   LogEvent({
     required this.level,
@@ -20,6 +21,7 @@ class LogEvent {
     this.loggerName,
     this.isolateLabel,
     this.customLabels,
+    this.metadata,
   }) : time = time ?? DateTime.now();
 
   /// Creates a formatted message including error and stack trace if present

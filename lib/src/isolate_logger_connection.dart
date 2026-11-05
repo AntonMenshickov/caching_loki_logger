@@ -123,6 +123,7 @@ void _lokiLoggerIsolate(SendPort bootstrapPort) {
               loggerName: message['loggerName'] as String?,
               customLabels:
                   (message['customLabels'] as Map?)?.cast<String, String>(),
+              metadata: (message['metadata'] as Map?)?.cast<String, String>(),
             );
           case 'addLabels':
             client?.addLabels(
@@ -132,6 +133,14 @@ void _lokiLoggerIsolate(SendPort bootstrapPort) {
             client?.removeLabel(message['key'] as String);
           case 'resetLabels':
             client?.resetLabels();
+          case 'addMetadata':
+            client?.addMetadata(
+              (message['metadata'] as Map).cast<String, String>(),
+            );
+          case 'removeMetadata':
+            client?.removeMetadata(message['key'] as String);
+          case 'resetMetadata':
+            client?.resetMetadata();
           case 'flush':
             final result = await client!.flush(message['count'] as int?);
             replyTo?.send({'ok': true, 'result': result?.toString()});

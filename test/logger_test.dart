@@ -6,6 +6,9 @@ import 'dart:isolate';
 import 'package:loki_logger/loki_logger.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
+import 'package:path/path.dart' as p;
+import 'package:sembast/sembast.dart';
+import 'package:sembast/sembast_io.dart';
 import 'package:test/test.dart';
 
 @GenerateMocks([LogOutput, LogFilter, LokiClient])
@@ -235,6 +238,235 @@ void main() {
     });
   });
 
+  group('Loki structured metadata', () {
+    test('attaches persistent metadata and applies runtime updates', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_metadata_',
+      );
+      final payloadCompleter = Completer<Map<String, dynamic>>();
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        payloadCompleter.complete(jsonDecode(body) as Map<String, dynamic>);
+      });
+      final logger = LokiLogger(
+        output: _NoopOutput(),
+        config: LokiConfig(
+          host: 'http://${server.address.address}:${server.port}',
+          metadata: const {'deviceId': 'device-config'},
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+            autoFlush: false,
+          ),
+        ),
+      );
+
+      try {
+        await logger.init();
+        logger.i('initial metadata');
+        logger.addMetadata({
+          'deviceId': 'device-runtime',
+          'taskId': 'task-runtime',
+        });
+        logger.i(
+          'runtime metadata',
+          null,
+          null,
+          null,
+          {'taskId': 'task-event'},
+        );
+        logger.removeMetadata('deviceId');
+        logger.i('removed metadata');
+        logger.resetMetadata();
+        logger.i('reset metadata');
+
+        await logger.flushMemoryBuffer();
+        await logger.flush();
+
+        final payload = await payloadCompleter.future;
+        final stream = (payload['streams'] as List<dynamic>).single;
+        final values = stream['values'] as List<dynamic>;
+
+        expect(values[0], hasLength(3));
+        expect(values[0][2], {'deviceId': 'device-config'});
+        expect(values[1][2], {
+          'deviceId': 'device-runtime',
+          'taskId': 'task-event',
+        });
+        expect(values[2][2], {'taskId': 'task-runtime'});
+        expect(values[3], hasLength(2));
+      } finally {
+        await logger.dispose();
+        await server.close(force: true);
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
+    test('groups equivalent labels and preserves special label characters',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_stream_key_',
+      );
+      final payloadCompleter = Completer<Map<String, dynamic>>();
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        payloadCompleter.complete(jsonDecode(body) as Map<String, dynamic>);
+      });
+      final logger = LokiLogger(
+        output: _NoopOutput(),
+        config: LokiConfig(
+          host: 'http://${server.address.address}:${server.port}',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+            autoFlush: false,
+          ),
+        ),
+      );
+
+      try {
+        await logger.init();
+        logger.i('first', null, null, {
+          'quoted,value': 'a,b=c "value"',
+          'second': 'two',
+        });
+        logger.i('second', null, null, {
+          'second': 'two',
+          'quoted,value': 'a,b=c "value"',
+        });
+
+        await logger.flushMemoryBuffer();
+        await logger.flush();
+
+        final payload = await payloadCompleter.future;
+        final streams = payload['streams'] as List<dynamic>;
+        expect(streams, hasLength(1));
+        final stream = streams.single;
+        expect(stream['stream'], {
+          'level': 'info',
+          'quoted,value': 'a,b=c "value"',
+          'second': 'two',
+        });
+        expect(stream['values'], hasLength(2));
+      } finally {
+        await logger.dispose();
+        await server.close(force: true);
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
+    test('preserves metadata in the persistent queue across restart', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_metadata_cache_',
+      );
+      final payloadCompleter = Completer<Map<String, dynamic>>();
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        payloadCompleter.complete(jsonDecode(body) as Map<String, dynamic>);
+      });
+      final firstLogger = LokiLogger(
+        output: _NoopOutput(),
+        config: LokiConfig(
+          host: 'http://${server.address.address}:${server.port}',
+          metadata: const {'deviceId': 'device-before-restart'},
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+            autoFlush: false,
+          ),
+        ),
+      );
+
+      LokiLogger? reopenedLogger;
+      try {
+        await firstLogger.init();
+        firstLogger.i('cached metadata');
+        await firstLogger.flushMemoryBuffer();
+        await firstLogger.close();
+
+        reopenedLogger = LokiLogger(
+          output: _NoopOutput(),
+          config: LokiConfig(
+            host: 'http://${server.address.address}:${server.port}',
+            metadata: const {'deviceId': 'device-after-restart'},
+            batchQueueOptions: ReliableBatchQueueOptions(
+              storagePath: tempDirectory.path,
+              autoFlush: false,
+            ),
+          ),
+        );
+        await reopenedLogger.init();
+        await reopenedLogger.flush();
+
+        final payload = await payloadCompleter.future;
+        final stream = (payload['streams'] as List<dynamic>).single;
+        expect(stream['values'].single[2], {
+          'deviceId': 'device-before-restart',
+        });
+      } finally {
+        await reopenedLogger?.dispose();
+        await server.close(force: true);
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
+    test('flushes legacy cached records without metadata', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_legacy_cache_',
+      );
+      final payloadCompleter = Completer<Map<String, dynamic>>();
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        payloadCompleter.complete(jsonDecode(body) as Map<String, dynamic>);
+      });
+
+      final database = await databaseFactoryIo.openDatabase(
+        p.join(tempDirectory.path, 'loki_logger.db'),
+      );
+      await intMapStoreFactory.store('queue_store').record(1).put(database, {
+        'timestamp': DateTime.now().microsecondsSinceEpoch * 1000,
+        'message': 'legacy cached message',
+        'labels': {'level': 'info'},
+      });
+      await database.close();
+
+      final logger = LokiLogger(
+        output: _NoopOutput(),
+        config: LokiConfig(
+          host: 'http://${server.address.address}:${server.port}',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+            autoFlush: false,
+          ),
+        ),
+      );
+
+      try {
+        await logger.init();
+        await logger.flush();
+
+        final payload = await payloadCompleter.future;
+        final stream = (payload['streams'] as List<dynamic>).single;
+        final value = (stream['values'] as List<dynamic>).single;
+        expect(value, hasLength(2));
+        expect(value[1], 'legacy cached message');
+      } finally {
+        await logger.dispose();
+        await server.close(force: true);
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+  });
+
   group('multi-threaded LokiLogger', () {
     test('reuses a logger isolate registered by another logger', () async {
       final nameServer = _TestIsolateNameServer();
@@ -277,24 +509,26 @@ void main() {
       final tempDirectory = await Directory.systemTemp.createTemp(
         'loki_logger_isolate_',
       );
-      final firstRequest = Completer<Map<String, dynamic>>();
-      final secondRequest = Completer<Map<String, dynamic>>();
+      final requests = List.generate(
+        4,
+        (_) => Completer<Map<String, dynamic>>(),
+      );
       var requestCount = 0;
       server.listen((request) async {
         final body = await utf8.decoder.bind(request).join();
         request.response.statusCode = HttpStatus.noContent;
         await request.response.close();
         final payload = jsonDecode(body) as Map<String, dynamic>;
-        if (requestCount++ == 0) {
-          firstRequest.complete(payload);
-        } else {
-          secondRequest.complete(payload);
+        if (requestCount < requests.length) {
+          requests[requestCount].complete(payload);
         }
+        requestCount++;
       });
       final logger = LokiLogger(
         multiThreaded: true,
         config: LokiConfig(
           host: 'http://${server.address.address}:${server.port}',
+          metadata: const {'service': 'app'},
           batchQueueOptions: ReliableBatchQueueOptions(
             storagePath: tempDirectory.path,
             batchSize: 1,
@@ -314,8 +548,10 @@ void main() {
           output: _NoopOutput(),
         );
         connectedLogger.addLabels({'worker': 'workmanager'});
+        connectedLogger.addMetadata({'taskId': 'task-1'});
         connectedLogger.i(
           'message from background isolate',
+          null,
           null,
           null,
           {'isolate': 'custom-value'},
@@ -329,20 +565,48 @@ void main() {
           output: _NoopOutput(),
         );
         secondLogger.i('message from another background isolate');
+        connectedLogger.removeMetadata('taskId');
+        connectedLogger.i('message after removing metadata');
+        connectedLogger.resetMetadata();
+        connectedLogger.i('message after resetting metadata');
 
-        final firstPayload =
-            await firstRequest.future.timeout(const Duration(seconds: 5));
-        final secondPayload =
-            await secondRequest.future.timeout(const Duration(seconds: 5));
+        final payloads = await Future.wait(
+          requests.map((request) => request.future.timeout(
+                const Duration(seconds: 5),
+              )),
+        );
+        final firstPayload = payloads[0];
+        final secondPayload = payloads[1];
+        final thirdPayload = payloads[2];
+        final fourthPayload = payloads[3];
         final firstStream = (firstPayload['streams'] as List<dynamic>).single;
         final secondStream = (secondPayload['streams'] as List<dynamic>).single;
+        final thirdStream = (thirdPayload['streams'] as List<dynamic>).single;
+        final fourthStream = (fourthPayload['streams'] as List<dynamic>).single;
         final firstLabels = firstStream['stream'] as Map<String, dynamic>;
         final secondLabels = secondStream['stream'] as Map<String, dynamic>;
 
         expect(firstLabels['worker'], 'workmanager');
         expect(firstLabels['logger'], 'background-worker');
-        expect(firstLabels['isolate'], 'workmanager');
-        expect(secondLabels['isolate'], 'flutter_background_service');
+        expect(firstLabels.containsKey('isolate'), isFalse);
+        expect(secondLabels.containsKey('isolate'), isFalse);
+        expect(firstStream['values'].single[2], {
+          'service': 'app',
+          'taskId': 'task-1',
+          'isolate': 'workmanager',
+        });
+        expect(secondStream['values'].single[2], {
+          'service': 'app',
+          'taskId': 'task-1',
+          'isolate': 'flutter_background_service',
+        });
+        expect(thirdStream['values'].single[2], {
+          'service': 'app',
+          'isolate': 'workmanager',
+        });
+        expect(fourthStream['values'].single[2], {
+          'isolate': 'workmanager',
+        });
         expect(
           firstStream['values'].single[1],
           'message from background isolate',

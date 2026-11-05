@@ -79,6 +79,8 @@ void log(
   String message, [
   Object? error,
   StackTrace? stackTrace,
+  Map<String, String>? customLabels,
+  Map<String, String>? metadata,
 ])
 ```
 
@@ -107,23 +109,16 @@ class LokiClient {
 ### Properties
 
 - **config**: Configuration for connecting to the Loki server
-- **_queue**: Internal queue for batched logs
-- **_batchTimer**: Timer for sending batched logs
+- **_batchQueue**: Persistent queue for batched logs
 
 ### Constructor
 
 ```dart
-LokiClient({required this.config}) {
-  if (config.batching) {
-    _batchTimer = Timer.periodic(
-      Duration(seconds: config.interval),
-      (_) => _sendBatch(),
-    );
-  }
-}
+LokiClient({required this.config});
 ```
 
-The constructor initializes the client with the provided configuration and sets up a timer for batch sending if batching is enabled.
+Call `init()` to open the persistent queue. Its batch size and flush interval
+are configured through `LokiConfig.batchQueueOptions`.
 
 ### Log Method
 
@@ -136,6 +131,7 @@ void log({
   DateTime? time,
   String? loggerName,
   Map<String, String>? customLabels,
+  Map<String, String>? metadata,
 })
 ```
 
@@ -158,13 +154,14 @@ This method:
 ### Properties
 
 - **host**: URL for the Grafana Loki server (required)
-- **interval**: The interval in seconds at which batched logs are sent (default: 5)
-- **batching**: Whether to use batching for logs (default: true)
-- **clearOnError**: Whether to discard logs that result in an error during transport (default: false)
+- **batchQueueOptions**: Required queue configuration, including batch size,
+  flush interval, storage path, and retry persistence
 - **replaceTimestamp**: Whether to replace log timestamps with current time (default: true)
-- **labels**: Custom labels to attach to all logs (optional)
+- **labels**: Stream labels to attach to all logs (optional; keep these stable)
+- **metadata**: Structured metadata to attach to every log entry (optional)
 - **timeout**: Timeout for requests to Grafana Loki in milliseconds (optional)
 - **basicAuth**: Basic authentication credentials to access Loki over HTTP (optional)
+- **bearerToken**: Bearer token for Loki HTTP authentication (optional)
 
 ## Usage Scenarios
 
@@ -211,8 +208,12 @@ final lokiClient = LokiClient(
   config: LokiConfig(
     host: 'https://loki.example.com',
     labels: {'app': 'my_app', 'environment': 'production'},
-    batching: true,
-    interval: 10,
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+      batchSize: 500,
+      flushInterval: Duration(seconds: 10),
+    ),
     basicAuth: 'username:password',
   ),
 );
@@ -221,11 +222,11 @@ final lokiClient = LokiClient(
 lokiClient.log(
   level: 'info',
   message: 'User logged in',
-  customLabels: {'user_id': '12345'},
+  metadata: {'user_id': '12345'},
 );
 
 // Don't forget to dispose when done
-lokiClient.dispose();
+await lokiClient.dispose();
 ```
 
 This approach allows you to integrate Loki with any existing logging framework by calling the `log` method directly.
@@ -240,8 +241,12 @@ final logger = LokiLogger(
   config: LokiConfig(
     host: 'https://loki.example.com',
     labels: {'app': 'my_app', 'environment': 'production'},
-    batching: true,
-    interval: 10,
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+      batchSize: 500,
+      flushInterval: Duration(seconds: 10),
+    ),
     basicAuth: 'username:password',
   ),
   printer: PrettyPrinter(
@@ -304,9 +309,9 @@ Alternatively, provide the same `LokiIsolateNameServer` adapter and
 `isolateName` to each logger; later initializations then reuse the registered
 backend. In Flutter, the adapter can wrap `dart:ui`'s `IsolateNameServer`.
 Set a distinct `isolateLabel` on each facade to add its source name to the Loki
-`isolate` label automatically; this value takes precedence over a custom label
-with the same key. The default console printers display it beside the logger
-name as well.
+`isolate` structured metadata field automatically; this value takes precedence
+over an `isolate` value in configured or per-call metadata. The default console
+printers display it beside the logger name as well.
 Like `IsolatedHive`, isolate ports do not cross Flutter engine boundaries.
 Background plugins running in separate engines need an application-provided
 native/platform bridge to reach the same logger isolate.
@@ -332,12 +337,15 @@ Batching logs is more efficient for production environments:
 ```dart
 final config = LokiConfig(
   host: 'https://loki.example.com',
-  batching: true,
-  interval: 30, // Send logs every 30 seconds
+  batchQueueOptions: const ReliableBatchQueueOptions(
+    storagePath: '/path/to/app/documents',
+    batchSize: 500,
+    flushInterval: Duration(seconds: 10),
+  ),
 );
 ```
 
-### 3. Add Contextual Information with Labels
+### 3. Use Labels for Stable Dimensions and Metadata for Changing Context
 
 Use labels to add context to your logs:
 
@@ -348,13 +356,42 @@ final config = LokiConfig(
   labels: {'app': 'my_app', 'version': '1.0.0'},
 );
 
-// Custom labels for specific logs
+// Per-entry metadata for changing identifiers
 logger.log(
-  level: Level.info,
-  message: 'User action',
-  customLabels: {'user_id': '12345', 'action': 'login'},
+  Level.info,
+  'User action',
+  null,
+  null,
+  null,
+  {'user_id': '12345', 'action': 'login'},
 );
 ```
+
+Metadata can also be maintained as logger context and attached to every
+subsequent entry:
+
+```dart
+final logger = LokiLogger(
+  config: LokiConfig(
+    host: 'https://loki.example.com',
+    metadata: {'deviceId': 'device-123'},
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+    ),
+  ),
+);
+
+logger.addMetadata({'taskId': 'task-456'});
+logger.i('Task started');
+logger.removeMetadata('taskId');
+logger.resetMetadata(); // Clears configured and runtime metadata
+```
+
+`addMetadata()` updates the context for subsequent logs, `removeMetadata()`
+removes one field, and `resetMetadata()` clears all fields, including those
+initially set in `LokiConfig`. Per-entry metadata overrides matching context
+keys. Metadata is sent with each entry and does not add labels to the Loki
+stream.
 
 ### 4. Properly Handle Errors
 

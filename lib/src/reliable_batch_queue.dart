@@ -219,30 +219,26 @@ class ReliableBatchQueue {
       _memoryBuffer.clear();
 
       await _db.transaction((txn) async {
-        final queueRecords = await _queueStore.find(txn);
-        int currentQueueSize = queueRecords.length;
+        final queuedKeys =
+            (await _queueStore.find(txn)).map((record) => record.key).toList();
 
         for (var event in buffer) {
-          // Check if we've exceeded max records
-          if (currentQueueSize >= _maxStoredRecords) {
+          if (queuedKeys.length >= _maxStoredRecords) {
             switch (_cacheStrategy) {
               case CacheStrategy.keepOld:
                 continue; // Skip this event
               case CacheStrategy.replaceByNew:
-                // Delete oldest record
-                final keys = queueRecords.map((r) => r.key).toList();
-                if (keys.isNotEmpty) {
-                  final oldestKey = keys.reduce(min);
+                if (queuedKeys.isNotEmpty) {
+                  final oldestKey = queuedKeys.reduce(min);
                   await _queueStore.record(oldestKey).delete(txn);
-                  queueRecords.removeWhere((record) => record.key == oldestKey);
-                  currentQueueSize--;
+                  queuedKeys.remove(oldestKey);
                 }
             }
           }
 
           _sequenceKey++;
           await _queueStore.record(_sequenceKey).put(txn, event.toJson());
-          currentQueueSize++;
+          queuedKeys.add(_sequenceKey);
         }
       });
     } finally {

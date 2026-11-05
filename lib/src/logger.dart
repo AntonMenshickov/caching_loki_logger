@@ -292,7 +292,6 @@ class LokiLogger {
             ...?event.metadata,
             if (isolateLabel != null) 'isolate': isolateLabel!,
           };
-
     if (filter.shouldLog(event)) {
       List<String> lines = printer.log(event);
       output.output(lines);
@@ -307,13 +306,12 @@ class LokiLogger {
       }
       final logMessage = <String, Object?>{
         'type': 'log',
-        'level': level.toLokiLevel(),
+        'level': level,
         'message': message,
         'error': error?.toString(),
         'stackTrace': stackTrace?.toString(),
         'timeMicros': event.time.microsecondsSinceEpoch,
         'loggerName': name,
-        'isolateLabel': isolateLabel,
         'customLabels': event.customLabels,
         'metadata': lokiMetadata,
       };
@@ -321,19 +319,18 @@ class LokiLogger {
     } else if (_connectedSendPort != null) {
       _connectedSendPort?.send({
         'type': 'log',
-        'level': level.toLokiLevel(),
+        'level': level,
         'message': message,
         'error': error?.toString(),
         'stackTrace': stackTrace?.toString(),
         'timeMicros': event.time.microsecondsSinceEpoch,
         'loggerName': name,
-        'isolateLabel': isolateLabel,
         'customLabels': event.customLabels,
         'metadata': lokiMetadata,
       });
     } else if (_lokiClient != null) {
       _lokiClient.log(
-        level: level.toLokiLevel(),
+        level: level,
         message: message,
         error: error,
         stackTrace: stackTrace,

@@ -22,7 +22,11 @@ class LokiLogger {
   final LogPrinter printer;
   final LogOutput output;
   final String? name;
+  final String? isolateLabel;
   final LokiConfig? config;
+  final bool multiThreaded;
+  final LokiIsolateNameServer? isolateNameServer;
+  final String isolateName;
   
   // Constructor and methods...
 }
@@ -30,25 +34,33 @@ class LokiLogger {
 
 ### Properties
 
-- **level**: Static property that sets the global minimum log level
-- **filter**: Determines which log events should be processed
+- **level**: Static default threshold used by the local log filter
+- **filter**: Determines which events reach the local printer and output
 - **printer**: Formats log events into strings
 - **output**: Handles where the formatted logs are sent (e.g., console)
 - **name**: Optional name for the logger instance
+- **isolateLabel**: Optional source name added to Loki structured metadata
 - **config**: Optional configuration for connecting to a Loki server
+- **multiThreaded**: Runs Loki database and network operations in a dedicated isolate
+- **isolateNameServer** / **isolateName**: Configure discovery of a shared logger isolate
+
+The local `filter` only controls printer/output. Loki delivery has an independent
+minimum level configured by `LokiConfig.logFilter`.
 
 ### Constructor
 
 ```dart
 LokiLogger({
-  this.name,
-  this.config,
+  String? name,
+  String? isolateLabel,
+  LokiConfig? config,
   LogFilter? filter,
   LogPrinter? printer,
   LogOutput? output,
-}) : filter = filter ?? LevelFilter(level),
-     printer = printer ?? PrettyPrinter(),
-     output = output ?? ConsoleOutput();
+  bool multiThreaded = false,
+  LokiIsolateNameServer? isolateNameServer,
+  String isolateName = 'loki_logger',
+});
 ```
 
 The constructor allows you to customize all aspects of the logger. If not specified, it uses sensible defaults:
@@ -86,9 +98,9 @@ void log(
 
 This method:
 1. Creates a `LogEvent` with all the provided information
-2. Checks if the event should be logged based on the filter
-3. If it should be logged, formats the event using the printer and sends it to the output
-4. If a Loki configuration is provided, also sends the log to the Loki server
+2. Applies the local filter, then formats and sends accepted events to the output
+3. If a Loki configuration is provided, forwards the event to Loki independently
+   of the local filter; `LokiConfig.logFilter` controls Loki delivery
 
 ## LokiClient Class
 
@@ -99,8 +111,9 @@ This method:
 ```dart
 class LokiClient {
   final LokiConfig config;
-  final List<Map<String, dynamic>> _queue = [];
-  Timer? _batchTimer;
+  late final ReliableBatchQueue _batchQueue;
+  final Map<String, String> _labels = {};
+  final Map<String, String> _metadata = {};
   
   // Constructor and methods...
 }
@@ -124,7 +137,7 @@ are configured through `LokiConfig.batchQueueOptions`.
 
 ```dart
 void log({
-  required String level,
+  required Level level,
   required String message,
   Object? error,
   StackTrace? stackTrace,
@@ -136,16 +149,17 @@ void log({
 ```
 
 This method:
-1. Formats the log message with error and stack trace if provided
-2. Creates a log entry with timestamp, message, and labels
-3. Either adds the entry to the queue (if batching is enabled) or sends it immediately
+1. Drops events below `LokiConfig.logFilter`, if configured
+2. Formats the message with the error and stack trace, if provided
+3. Creates a timestamped entry and adds it to the reliable batch queue
 
-### Internal Methods
+### Other Methods
 
-- **_prepareLabels**: Formats labels for Loki in the required format
-- **_sendBatch**: Sends all queued logs as a batch
-- **_sendLogs**: Handles the actual HTTP request to the Loki server
-- **dispose**: Cleans up resources and sends any remaining logs
+- **init**: Opens and initializes the persistent batch queue
+- **addLabels**, **removeLabel**, **resetLabels**: Manage labels for later entries
+- **addMetadata**, **removeMetadata**, **resetMetadata**: Manage metadata for later entries
+- **flush**, **flushMemoryBuffer**, **setAutoFlush**: Control queued log delivery
+- **close**, **dispose**: Close the queue and its database
 
 ## LokiConfig Class
 
@@ -159,6 +173,8 @@ This method:
 - **replaceTimestamp**: Whether to replace log timestamps with current time (default: true)
 - **labels**: Stream labels to attach to all logs (optional; keep these stable)
 - **metadata**: Structured metadata to attach to every log entry (optional)
+- **logFilter**: Optional minimum `Level` to send to Loki; it does not affect
+  local log output
 - **timeout**: Timeout for requests to Grafana Loki in milliseconds (optional)
 - **basicAuth**: Basic authentication credentials to access Loki over HTTP (optional)
 - **bearerToken**: Bearer token for Loki HTTP authentication (optional)
@@ -220,7 +236,7 @@ final lokiClient = LokiClient(
 
 // Log directly to Loki
 lokiClient.log(
-  level: 'info',
+  level: Level.info,
   message: 'User logged in',
   metadata: {'user_id': '12345'},
 );

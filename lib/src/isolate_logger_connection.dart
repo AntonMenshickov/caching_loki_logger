@@ -111,7 +111,7 @@ void _lokiLoggerIsolate(SendPort bootstrapPort) {
             pendingMessages.clear();
           case 'log':
             client!.log(
-              level: message['level'] as String,
+              level: message['level'] as Level,
               message: message['message'] as String,
               error: message['error'] as String?,
               stackTrace: message['stackTrace'] == null

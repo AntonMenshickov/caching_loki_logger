@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:loki_logger/src/loki_sender.dart';
+import 'package:loki_logger/src/log_level.dart';
 import 'package:loki_logger/src/model/event_message.dart';
 import 'package:loki_logger/src/reliable_batch_queue.dart';
 
@@ -40,7 +41,7 @@ class LokiClient {
   /// [customLabels] allows adding custom labels to this specific log
   /// [metadata] adds structured metadata to this specific log
   void log({
-    required String level,
+    required Level level,
     required String message,
     Object? error,
     StackTrace? stackTrace,
@@ -49,6 +50,9 @@ class LokiClient {
     Map<String, String>? customLabels,
     Map<String, String>? metadata,
   }) {
+    final logFilter = config.logFilter;
+    if (logFilter != null && level < logFilter) return;
+
     final timestamp =
         config.replaceTimestamp ? DateTime.now() : (time ?? DateTime.now());
     final nanoseconds = timestamp.microsecondsSinceEpoch * 1000;
@@ -66,7 +70,7 @@ class LokiClient {
     final entry = EventMessage(
       timestamp: nanoseconds,
       message: fullMessage,
-      labels: _prepareLabels(level, loggerName, customLabels),
+      labels: _prepareLabels(level.toLokiLevel(), loggerName, customLabels),
       metadata: _prepareMetadata(metadata),
     );
 

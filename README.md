@@ -144,7 +144,7 @@ final lokiClient = LokiClient(
 
 await lokiClient.init();
 lokiClient.log(
-  level: 'info',
+  level: Level.info,
   message: 'User action',
   metadata: {'user_id': '12345'},
 );
@@ -165,8 +165,10 @@ Loki Logger supports the following log levels (in order of verbosity):
 - `Level.warning`: Warnings
 - `Level.error`: Errors
 - `Level.fatal`: Critical errors
+- `Level.nothing`: Sentinel threshold that suppresses the standard log methods
 
-Set the global log level:
+`LokiLogger.level` sets the default threshold for local logging. Loki delivery
+has a separate threshold configured with `LokiConfig.logFilter`.
 
 ```dart
 // In development
@@ -189,6 +191,7 @@ LokiConfig(
   replaceTimestamp: true,             // Replace log timestamps with current time
   labels: {'app': 'my_app'},          // Stable stream labels
   metadata: {'deviceId': 'device-123'}, // Structured metadata for each entry
+  logFilter: Level.warning,             // Only send warning and higher to Loki
   timeout: 5000,                      // Request timeout in milliseconds
   basicAuth: 'username:password',     // Basic auth credentials
 );

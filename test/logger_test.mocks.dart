@@ -8,6 +8,7 @@ import 'package:loki_logger/src/log_filter.dart' as _i4;
 import 'package:loki_logger/src/log_output.dart' as _i3;
 import 'package:loki_logger/src/loki_client.dart' as _i6;
 import 'package:loki_logger/src/loki_config.dart' as _i2;
+import 'package:loki_logger/src/log_level.dart' as _i7;
 import 'package:mockito/mockito.dart' as _i1;
 
 // ignore_for_file: type=lint
@@ -88,7 +89,7 @@ class MockLokiClient extends _i1.Mock implements _i6.LokiClient {
 
   @override
   void log({
-    required String? level,
+    required _i7.Level? level,
     required String? message,
     Object? error,
     StackTrace? stackTrace,

@@ -131,6 +131,47 @@ void main() {
         await tempDirectory.delete(recursive: true);
       }
     });
+
+    for (final multiThreaded in [false, true]) {
+      test(
+        'LokiConfig logFilter filters Loki delivery '
+        '(multiThreaded: $multiThreaded)',
+        () async {
+          final server = await FakeLokiServer.start();
+          final tempDirectory = await Directory.systemTemp.createTemp(
+            'loki_filter_delivery_',
+          );
+          final output = _RecordingOutput();
+          final logger = _createLogger(
+            server: server,
+            storagePath: tempDirectory.path,
+            batchSize: 10,
+            maxStoredRecords: 20,
+            multiThreaded: multiThreaded,
+            filter: LevelFilter(Level.trace),
+            logFilter: Level.warning,
+            output: output,
+          );
+
+          try {
+            await logger.init();
+            logger.i('drop-this');
+            logger.w('send-this');
+
+            expect(output.outputCalls, 2);
+            await logger.flushMemoryBuffer();
+            await logger.flush();
+            await server.waitForRequestCount(1);
+
+            expect(server.allMessages, ['send-this']);
+          } finally {
+            await logger.close();
+            await server.close();
+            await tempDirectory.delete(recursive: true);
+          }
+        },
+      );
+    }
   });
 }
 
@@ -140,13 +181,17 @@ LokiLogger _createLogger({
   required int batchSize,
   required int maxStoredRecords,
   bool multiThreaded = false,
+  LogFilter? filter,
+  Level? logFilter,
+  LogOutput? output,
 }) =>
     LokiLogger(
-      filter: LevelFilter(Level.nothing),
-      output: _NoopOutput(),
+      filter: filter ?? LevelFilter(Level.nothing),
+      output: output ?? _NoopOutput(),
       multiThreaded: multiThreaded,
       config: LokiConfig(
         host: server.host,
+        logFilter: logFilter,
         batchQueueOptions: ReliableBatchQueueOptions(
           storagePath: storagePath,
           batchSize: batchSize,
@@ -190,4 +235,13 @@ Future<void> _runProducer(List<Object?> arguments) async {
 class _NoopOutput extends LogOutput {
   @override
   void output(List<String> lines) {}
+}
+
+class _RecordingOutput extends LogOutput {
+  int outputCalls = 0;
+
+  @override
+  void output(List<String> lines) {
+    outputCalls++;
+  }
 }

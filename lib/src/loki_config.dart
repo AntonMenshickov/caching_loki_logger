@@ -1,3 +1,4 @@
+import 'package:loki_logger/src/log_level.dart';
 import 'package:loki_logger/src/reliable_batch_queue.dart';
 
 /// Configuration for [LokiLogger] to connect to Loki Server and send logs.
@@ -13,6 +14,9 @@ class LokiConfig {
 
   /// Structured metadata to attach to all logs
   final Map<String, String>? metadata;
+
+  /// Minimum log level to send to Loki
+  final Level? logFilter;
 
   /// Timeout for requests to Grafana Loki in milliseconds
   final int? timeout;
@@ -31,6 +35,7 @@ class LokiConfig {
     this.replaceTimestamp = true,
     this.labels,
     this.metadata,
+    this.logFilter,
     this.timeout,
     this.basicAuth,
     this.bearerToken,

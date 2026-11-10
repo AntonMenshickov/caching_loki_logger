@@ -13,6 +13,8 @@ import 'package:loki_logger/src/loki_config.dart';
 
 /// Main logger class that brings together filter, printer, and output
 class LokiLogger {
+  static const _maxNameServerInitializationAttempts = 3;
+
   /// Global logger level
   static Level level = Level.info;
 
@@ -120,59 +122,72 @@ class LokiLogger {
   Future<void> _initializeIsolate() async {
     final server = isolateNameServer;
     if (server != null) {
-      final existingPort = server.lookupPortByName(isolateName);
-      if (existingPort != null) {
-        _connectedSendPort = existingPort;
-        _flushPendingMessages();
-        return;
+      for (var attempt = 0;
+          attempt < _maxNameServerInitializationAttempts;
+          attempt++) {
+        final existingPort = server.lookupPortByName(isolateName);
+        if (existingPort != null) {
+          final isAlive = await IsolateLoggerConnection.ping(existingPort);
+          if (isAlive) {
+            _connectedSendPort = existingPort;
+            _flushPendingMessages();
+            return;
+          }
+          server.removePortNameMappingIfMatches(isolateName, existingPort);
+        }
+
+        final registrationPort = ReceivePort();
+        if (!server.registerPortWithName(
+          registrationPort.sendPort,
+          isolateName,
+        )) {
+          registrationPort.close();
+          continue;
+        }
+
+        _ownsIsolate = true;
+        _registrationPort = registrationPort;
+        _connectedSendPort = registrationPort.sendPort;
+        final messagesBeforeSpawn = <Map<String, Object?>>[];
+        registrationPort.listen((dynamic rawMessage) {
+          final message = Map<String, Object?>.from(rawMessage as Map);
+          if (message['type'] == 'ping') {
+            (message['replyTo'] as SendPort?)?.send({
+              'ok': true,
+              'result': 'pong',
+            });
+            return;
+          }
+          final connection = _isolateConnection;
+          if (connection == null) {
+            messagesBeforeSpawn.add(message);
+          } else {
+            connection.send(message);
+          }
+        });
+
+        try {
+          final connection = await IsolateLoggerConnection.spawn();
+          _isolateConnection = connection;
+          await connection.initialize(config!);
+          for (final message in messagesBeforeSpawn) {
+            connection.send(message);
+          }
+          _flushPendingMessages();
+          return;
+        } catch (_) {
+          _cleanupRegistration();
+          _isolateConnection?.terminate();
+          _isolateConnection = null;
+          _ownsIsolate = false;
+          rethrow;
+        }
       }
 
-      final registrationPort = ReceivePort();
-      if (!server.registerPortWithName(
-        registrationPort.sendPort,
-        isolateName,
-      )) {
-        registrationPort.close();
-        final registeredPort = server.lookupPortByName(isolateName);
-        if (registeredPort == null) {
-          throw StateError(
-            'Failed to register or find logger isolate "$isolateName".',
-          );
-        }
-        _connectedSendPort = registeredPort;
-        _flushPendingMessages();
-        return;
-      }
-
-      _ownsIsolate = true;
-      _registrationPort = registrationPort;
-      _connectedSendPort = registrationPort.sendPort;
-      final messagesBeforeSpawn = <Map<String, Object?>>[];
-      registrationPort.listen((dynamic message) {
-        final connection = _isolateConnection;
-        if (connection == null) {
-          messagesBeforeSpawn.add(Map<String, Object?>.from(message as Map));
-        } else {
-          connection.send(Map<String, Object?>.from(message as Map));
-        }
-      });
-
-      try {
-        final connection = await IsolateLoggerConnection.spawn();
-        _isolateConnection = connection;
-        await connection.initialize(config!);
-        for (final message in messagesBeforeSpawn) {
-          connection.send(message);
-        }
-        _flushPendingMessages();
-        return;
-      } catch (_) {
-        _cleanupRegistration();
-        _isolateConnection?.terminate();
-        _isolateConnection = null;
-        _ownsIsolate = false;
-        rethrow;
-      }
+      throw StateError(
+        'Failed to establish logger isolate "$isolateName" after '
+        '$_maxNameServerInitializationAttempts attempts.',
+      );
     }
 
     _ownsIsolate = true;
@@ -195,8 +210,9 @@ class LokiLogger {
     _registrationPort?.close();
     _registrationPort = null;
     final server = isolateNameServer;
-    if (server?.lookupPortByName(isolateName) == _connectedSendPort) {
-      server!.removePortNameMapping(isolateName);
+    final port = _connectedSendPort;
+    if (server != null && port != null) {
+      server.removePortNameMappingIfMatches(isolateName, port);
     }
     _connectedSendPort = null;
   }
@@ -306,7 +322,7 @@ class LokiLogger {
       }
       final logMessage = <String, Object?>{
         'type': 'log',
-        'level': level,
+        'level': level.value,
         'message': message,
         'error': error?.toString(),
         'stackTrace': stackTrace?.toString(),
@@ -319,7 +335,7 @@ class LokiLogger {
     } else if (_connectedSendPort != null) {
       _connectedSendPort?.send({
         'type': 'log',
-        'level': level,
+        'level': level.value,
         'message': message,
         'error': error?.toString(),
         'stackTrace': stackTrace?.toString(),

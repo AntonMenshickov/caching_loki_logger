@@ -9,6 +9,8 @@ import 'package:loki_logger/src/loki_client.dart';
 import 'package:loki_logger/src/loki_config.dart';
 
 class IsolateLoggerConnection {
+  static const _defaultPingTimeout = Duration(seconds: 2);
+
   final SendPort sendPort;
   final Isolate _isolate;
   bool _closed = false;
@@ -63,14 +65,39 @@ class IsolateLoggerConnection {
     await requestPort(sendPort, message);
   }
 
+  static Future<bool> ping(
+    SendPort sendPort, {
+    Duration timeout = _defaultPingTimeout,
+  }) async {
+    try {
+      return await requestPort(
+            sendPort,
+            {'type': 'ping'},
+            timeout: timeout,
+          ) ==
+          'pong';
+    } on TimeoutException {
+      return false;
+    } on StateError {
+      return false;
+    }
+  }
+
   static Future<Object?> requestPort(
     SendPort sendPort,
-    Map<String, Object?> message,
-  ) async {
+    Map<String, Object?> message, {
+    Duration? timeout,
+  }) async {
     final reply = ReceivePort();
     try {
       sendPort.send({...message, 'replyTo': reply.sendPort});
-      final response = await reply.first as Map;
+      final Object? rawResponse;
+      if (timeout == null) {
+        rawResponse = await reply.first;
+      } else {
+        rawResponse = await reply.first.timeout(timeout);
+      }
+      final response = rawResponse as Map;
       _throwIfError(response);
       return response['result'];
     } finally {
@@ -111,7 +138,7 @@ void _lokiLoggerIsolate(SendPort bootstrapPort) {
             pendingMessages.clear();
           case 'log':
             client!.log(
-              level: message['level'] as Level,
+              level: Level.fromValue(message['level'] as int),
               message: message['message'] as String,
               error: message['error'] as String?,
               stackTrace: message['stackTrace'] == null

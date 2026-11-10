@@ -14,4 +14,10 @@ abstract interface class LokiIsolateNameServer {
 
   /// Removes the mapping for [name].
   bool removePortNameMapping(String name);
+
+  /// Removes the mapping for [name] only if it still points to [expectedPort].
+  ///
+  /// Implementations must make the comparison and removal atomic so a stale
+  /// port cannot remove a newer registration.
+  bool removePortNameMappingIfMatches(String name, SendPort expectedPort);
 }

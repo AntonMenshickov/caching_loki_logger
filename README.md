@@ -128,6 +128,11 @@ start their own engine, cannot discover or directly share this port; they need
 an application-provided native/platform bridge. Without `multiThreaded: true`,
 the logger continues to use its default single-isolate execution mode.
 
+Adapters must implement `removePortNameMappingIfMatches` so stale-port cleanup
+cannot remove a newer registration. Flutter's `dart:ui IsolateNameServer` does
+not expose an atomic conditional-removal operation; coordinate mutations in the
+adapter or use an owner that serializes registration changes.
+
 ### Using LokiClient Directly
 
 ```dart

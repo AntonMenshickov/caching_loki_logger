@@ -504,6 +504,60 @@ void main() {
       }
     });
 
+    test('replaces a stale registered logger port', () async {
+      final nameServer = _TestIsolateNameServer();
+      final stalePort = ReceivePort();
+      final staleSendPort = stalePort.sendPort;
+      nameServer.registerPortWithName(staleSendPort, 'loki_logger');
+      stalePort.close();
+
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_stale_isolate_',
+      );
+      final config = LokiConfig(
+        host: 'http://localhost:3100',
+        batchQueueOptions: ReliableBatchQueueOptions(
+          storagePath: tempDirectory.path,
+        ),
+      );
+      final logger = LokiLogger(
+        multiThreaded: true,
+        isolateNameServer: nameServer,
+        config: config,
+      );
+      final secondLogger = LokiLogger(
+        multiThreaded: true,
+        isolateNameServer: nameServer,
+        config: config,
+      );
+
+      try {
+        await Future.wait([logger.init(), secondLogger.init()]);
+
+        expect(logger.sendPort, isNot(same(staleSendPort)));
+        expect(secondLogger.sendPort, same(logger.sendPort));
+      } finally {
+        await logger.close();
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
+    test('sends connected logger levels as primitive values', () async {
+      final receivePort = ReceivePort();
+      final message = receivePort.first.then((rawMessage) => rawMessage as Map);
+      final logger = LokiLogger.connect(
+        receivePort.sendPort,
+        output: _NoopOutput(),
+      );
+
+      try {
+        logger.i('connected message');
+        expect((await message)['level'], Level.info.value);
+      } finally {
+        receivePort.close();
+      }
+    });
+
     test('routes connected logger facades through the same isolate', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final tempDirectory = await Directory.systemTemp.createTemp(
@@ -826,4 +880,11 @@ class _TestIsolateNameServer implements LokiIsolateNameServer {
 
   @override
   bool removePortNameMapping(String name) => _ports.remove(name) != null;
+
+  @override
+  bool removePortNameMappingIfMatches(String name, SendPort expectedPort) {
+    if (_ports[name] != expectedPort) return false;
+    _ports.remove(name);
+    return true;
+  }
 }

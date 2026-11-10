@@ -324,6 +324,10 @@ await logger.close();
 Alternatively, provide the same `LokiIsolateNameServer` adapter and
 `isolateName` to each logger; later initializations then reuse the registered
 backend. In Flutter, the adapter can wrap `dart:ui`'s `IsolateNameServer`.
+The adapter must also implement `removePortNameMappingIfMatches` to prevent
+stale-port cleanup from deleting a newer registration. Flutter's public
+`IsolateNameServer` API does not provide atomic conditional removal, so adapter
+implementations must coordinate registration changes.
 Set a distinct `isolateLabel` on each facade to add its source name to the Loki
 `isolate` structured metadata field automatically; this value takes precedence
 over an `isolate` value in configured or per-call metadata. The default console

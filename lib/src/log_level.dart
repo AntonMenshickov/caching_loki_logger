@@ -13,6 +13,15 @@ enum Level {
 
   const Level(this.value, this.name);
 
+  static Level fromValue(int value) => Level.values.firstWhere(
+        (level) => level.value == value,
+        orElse: () => throw ArgumentError.value(
+          value,
+          'value',
+          'Unknown log level value.',
+        ),
+      );
+
   bool operator >=(Level other) => value >= other.value;
 
   bool operator <=(Level other) => value <= other.value;

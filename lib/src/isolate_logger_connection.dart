@@ -9,7 +9,8 @@ import 'package:loki_logger/src/loki_client.dart';
 import 'package:loki_logger/src/loki_config.dart';
 
 class IsolateLoggerConnection {
-  static const _defaultPingTimeout = Duration(seconds: 2);
+  static const _defaultRequestTimeout = Duration(seconds: 35);
+  static const _defaultPingTimeout = Duration(seconds: 5);
 
   final SendPort sendPort;
   final Isolate _isolate;
@@ -25,7 +26,8 @@ class IsolateLoggerConnection {
     );
 
     try {
-      final sendPort = await bootstrap.first as SendPort;
+      final sendPort =
+          await bootstrap.first.timeout(_defaultRequestTimeout) as SendPort;
       return IsolateLoggerConnection._(sendPort, isolate);
     } catch (_) {
       isolate.kill(priority: Isolate.immediate);
@@ -48,9 +50,12 @@ class IsolateLoggerConnection {
 
   Future<void> close() async {
     if (_closed) return;
-    await _request({'type': 'close'});
-    _closed = true;
-    _isolate.kill(priority: Isolate.immediate);
+    try {
+      await _request({'type': 'close'});
+    } finally {
+      _closed = true;
+      _isolate.kill(priority: Isolate.immediate);
+    }
   }
 
   void terminate() {
@@ -86,17 +91,12 @@ class IsolateLoggerConnection {
   static Future<Object?> requestPort(
     SendPort sendPort,
     Map<String, Object?> message, {
-    Duration? timeout,
+    Duration timeout = _defaultRequestTimeout,
   }) async {
     final reply = ReceivePort();
     try {
       sendPort.send({...message, 'replyTo': reply.sendPort});
-      final Object? rawResponse;
-      if (timeout == null) {
-        rawResponse = await reply.first;
-      } else {
-        rawResponse = await reply.first.timeout(timeout);
-      }
+      final rawResponse = await reply.first.timeout(timeout);
       final response = rawResponse as Map;
       _throwIfError(response);
       return response['result'];

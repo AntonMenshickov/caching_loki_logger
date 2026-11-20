@@ -50,6 +50,7 @@ class LokiLogger {
 
   SendPort? _connectedSendPort;
   bool _ownsIsolate = false;
+  bool _initialized = false;
   IsolateLoggerConnection? _isolateConnection;
   ReceivePort? _registrationPort;
   Future<void>? _initialization;
@@ -104,19 +105,31 @@ class LokiLogger {
   Future<void> init() {
     final pendingInitialization = _initialization;
     if (pendingInitialization != null) return pendingInitialization;
-    if (_connectedSendPort != null) return Future<void>.value();
-    if (!multiThreaded || config == null) {
-      return _lokiClient?.init() ?? Future<void>.value();
+    if (_initialized) return Future<void>.value();
+
+    late final Future<void> initialization;
+    if (_connectedSendPort != null || config == null) {
+      initialization = Future<void>.value();
+    } else if (!multiThreaded) {
+      initialization = _lokiClient!.init();
+    } else {
+      initialization = _initializeIsolate();
     }
 
-    final initialization = _initializeIsolate();
-    _initialization = initialization;
-    return initialization.catchError((Object error, StackTrace stackTrace) {
-      if (identical(_initialization, initialization)) {
-        _initialization = null;
-      }
-      Error.throwWithStackTrace(error, stackTrace);
-    });
+    late final Future<void> trackedInitialization;
+    trackedInitialization = initialization.then<void>(
+      (_) {
+        _initialized = true;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (identical(_initialization, trackedInitialization)) {
+          _initialization = null;
+        }
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+    _initialization = trackedInitialization;
+    return trackedInitialization;
   }
 
   Future<void> _initializeIsolate() async {
@@ -149,13 +162,20 @@ class LokiLogger {
         _registrationPort = registrationPort;
         _connectedSendPort = registrationPort.sendPort;
         final messagesBeforeSpawn = <Map<String, Object?>>[];
+        final pendingPings = <SendPort>[];
+        var registrationReady = false;
         registrationPort.listen((dynamic rawMessage) {
           final message = Map<String, Object?>.from(rawMessage as Map);
           if (message['type'] == 'ping') {
-            (message['replyTo'] as SendPort?)?.send({
-              'ok': true,
-              'result': 'pong',
-            });
+            final replyTo = message['replyTo'] as SendPort?;
+            if (replyTo != null && !registrationReady) {
+              pendingPings.add(replyTo);
+            } else if (registrationReady) {
+              replyTo?.send({
+                'ok': true,
+                'result': 'pong',
+              });
+            }
             return;
           }
           final connection = _isolateConnection;
@@ -173,6 +193,14 @@ class LokiLogger {
           for (final message in messagesBeforeSpawn) {
             connection.send(message);
           }
+          registrationReady = true;
+          for (final replyTo in pendingPings) {
+            replyTo.send({
+              'ok': true,
+              'result': 'pong',
+            });
+          }
+          pendingPings.clear();
           _flushPendingMessages();
           return;
         } catch (_) {
@@ -292,6 +320,12 @@ class LokiLogger {
     Map<String, String>? customLabels,
     Map<String, String>? metadata,
   ]) {
+    if (config != null && !multiThreaded && !_initialized) {
+      throw StateError(
+        'Call await logger.init() before logging in single-threaded mode.',
+      );
+    }
+
     final event = LogEvent(
       level: level,
       message: message,
@@ -527,17 +561,23 @@ class LokiLogger {
   Future<void> close() async {
     final initialization = _initialization;
     if (initialization != null) await initialization;
+    if (!_initialized) return;
     if (_ownsIsolate) {
       final connection = _isolateConnection;
-      if (connection != null) await connection.close();
-      _isolateConnection = null;
-      _cleanupRegistration();
-      _ownsIsolate = false;
-      _initialization = null;
+      try {
+        if (connection != null) await connection.close();
+      } finally {
+        _isolateConnection = null;
+        _cleanupRegistration();
+        _ownsIsolate = false;
+        _initialization = null;
+        _initialized = false;
+      }
       return;
     }
     if (_connectedSendPort != null) return;
     await _lokiClient?.close();
+    _initialized = false;
   }
 
   /// Disposes resources used by this logger

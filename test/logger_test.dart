@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:loki_logger/loki_logger.dart';
+import 'package:loki_logger/src/isolate_logger_connection.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:path/path.dart' as p;
@@ -124,6 +125,63 @@ void main() {
 
       // Just verify it doesn't throw an exception
       expect(() => loggerWithConfig.i('Test with config'), returnsNormally);
+    });
+
+    test('requires initialization before single-threaded Loki logging', () {
+      final loggerWithConfig = LokiLogger(
+        config: const LokiConfig(
+          host: 'http://localhost:3100',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: './',
+          ),
+        ),
+      );
+
+      expect(
+        () => loggerWithConfig.i('too early'),
+        throwsStateError,
+      );
+    });
+
+    test('requires initialization for direct Loki client logging', () {
+      final client = LokiClient(
+        config: const LokiConfig(
+          host: 'http://localhost:3100',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: './',
+          ),
+        ),
+      );
+
+      expect(
+        () => client.log(level: Level.info, message: 'too early'),
+        throwsStateError,
+      );
+    });
+
+    test('reuses the same single-threaded initialization', () async {
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_init_',
+      );
+      final loggerWithConfig = LokiLogger(
+        config: LokiConfig(
+          host: 'http://localhost:3100',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+          ),
+        ),
+      );
+
+      try {
+        final firstInitialization = loggerWithConfig.init();
+        final secondInitialization = loggerWithConfig.init();
+
+        expect(secondInitialization, same(firstInitialization));
+        await Future.wait([firstInitialization, secondInitialization]);
+      } finally {
+        await loggerWithConfig.close();
+        await tempDirectory.delete(recursive: true);
+      }
     });
 
     test('should add labels through logger', () async {
@@ -468,6 +526,21 @@ void main() {
   });
 
   group('multi-threaded LokiLogger', () {
+    test('times out when an isolate port never replies', () async {
+      final port = ReceivePort();
+      final sendPort = port.sendPort;
+      port.close();
+
+      await expectLater(
+        IsolateLoggerConnection.requestPort(
+          sendPort,
+          {'type': 'ping'},
+          timeout: const Duration(milliseconds: 20),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+    });
+
     test('reuses a logger isolate registered by another logger', () async {
       final nameServer = _TestIsolateNameServer();
       final tempDirectory = await Directory.systemTemp.createTemp(

@@ -16,6 +16,8 @@ class LokiClient {
   /// Map of labels to be added to each log
   final Map<String, String> _labels = {};
   final Map<String, String> _metadata = {};
+  Future<void>? _initialization;
+  bool _initialized = false;
 
   LokiClient({required this.config}) {
     _labels.addAll(config.labels ?? {});
@@ -27,7 +29,24 @@ class LokiClient {
   }
 
   Future<void> init() {
-    return _batchQueue.init();
+    final pendingInitialization = _initialization;
+    if (pendingInitialization != null) return pendingInitialization;
+    if (_initialized) return Future<void>.value();
+
+    late final Future<void> trackedInitialization;
+    trackedInitialization = _batchQueue.init().then<void>(
+      (_) {
+        _initialized = true;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (identical(_initialization, trackedInitialization)) {
+          _initialization = null;
+        }
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+    _initialization = trackedInitialization;
+    return trackedInitialization;
   }
 
   /// Logs a message to Loki
@@ -50,6 +69,8 @@ class LokiClient {
     Map<String, String>? customLabels,
     Map<String, String>? metadata,
   }) {
+    _ensureInitialized();
+
     final logFilter = config.logFilter;
     if (logFilter != null && level < logFilter) return;
 
@@ -140,28 +161,50 @@ class LokiClient {
 
   ///on fail returns error. on success returns null
   Future<Object?> flush([int? count]) async {
+    _ensureInitialized();
     return await _batchQueue.flush(count);
   }
 
   Future<void> flushMemoryBuffer() async {
+    _ensureInitialized();
     await _batchQueue.saveMemoryBuffer();
   }
 
   Future<void> setAutoFlush({required bool autoFlush}) async {
+    _ensureInitialized();
     await _batchQueue.setAutoFlush(autoFlush: autoFlush);
   }
 
   /// Disposes resources used by this logger
   Future<void> dispose() async {
+    await _waitForInitialization();
+    if (!_initialized) return;
     _labels.clear();
     _metadata.clear();
     await _batchQueue.close();
+    _initialized = false;
   }
 
   /// Closes the underlying batch queue and its database.
   Future<void> close() async {
+    await _waitForInitialization();
+    if (!_initialized) return;
     _labels.clear();
     _metadata.clear();
     await _batchQueue.close();
+    _initialized = false;
+  }
+
+  Future<void> _waitForInitialization() async {
+    final initialization = _initialization;
+    if (initialization != null) await initialization;
+  }
+
+  void _ensureInitialized() {
+    if (!_initialized) {
+      throw StateError(
+        'Call await LokiClient.init() before using the Loki client.',
+      );
+    }
   }
 }

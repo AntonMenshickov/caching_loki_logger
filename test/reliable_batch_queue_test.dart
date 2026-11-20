@@ -152,6 +152,31 @@ void main() {
       }
     });
 
+    test('close sends the remaining persisted records', () async {
+      final server = await FakeLokiServer.start();
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_queue_close_',
+      );
+      final options = _options(
+        storagePath: tempDirectory.path,
+        batchSize: 2,
+        maxStoredRecords: 10,
+        autoFlush: true,
+      );
+      final queue = _createQueue(server, options);
+
+      try {
+        await queue.init();
+        await queue.addEvent(_event('close-1'));
+        await queue.close();
+
+        expect(server.allMessages, ['close-1']);
+      } finally {
+        await server.close();
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
     for (final strategy in CacheStrategy.values) {
       test('applies ${strategy.name} at the configured queue limit', () async {
         final server = await FakeLokiServer.start();

@@ -78,7 +78,8 @@ class ReliableBatchQueue {
   // Memory buffer for performance optimization
   static const int _bufferSize = 50;
   final List<EventMessage> _memoryBuffer = [];
-  bool _bufferFlushInProgress = false;
+  Future<void>? _bufferFlushOperation;
+  Future<void>? _activeFlushCompleted;
 
   ReliableBatchQueue(ReliableBatchQueueOptions options, LokiSender sender)
       : _sender = sender,
@@ -199,6 +200,13 @@ class ReliableBatchQueue {
   }
 
   Future<void> addEvent(EventMessage event) async {
+    if (!_initialized) {
+      throw StateError('ReliableBatchQueue.init() must complete before use.');
+    }
+    if (_closing) {
+      throw StateError('Cannot add an event to a closing queue.');
+    }
+
     _memoryBuffer.add(event);
     if (_memoryBuffer.length >= _bufferSize) {
       await saveMemoryBuffer();
@@ -207,43 +215,53 @@ class ReliableBatchQueue {
   }
 
   Future<void> saveMemoryBuffer() async {
-    // Prevent concurrent buffer flushes
-    if (_bufferFlushInProgress || _memoryBuffer.isEmpty) {
+    final activeOperation = _bufferFlushOperation;
+    if (activeOperation != null) {
+      await activeOperation;
       return;
     }
+    if (_memoryBuffer.isEmpty) return;
 
-    _bufferFlushInProgress = true;
+    final operation = _saveMemoryBufferSnapshot();
+    _bufferFlushOperation = operation;
 
     try {
-      final buffer = List<EventMessage>.from(_memoryBuffer);
-      _memoryBuffer.clear();
-
-      await _db.transaction((txn) async {
-        final queuedKeys =
-            (await _queueStore.find(txn)).map((record) => record.key).toList();
-
-        for (var event in buffer) {
-          if (queuedKeys.length >= _maxStoredRecords) {
-            switch (_cacheStrategy) {
-              case CacheStrategy.keepOld:
-                continue; // Skip this event
-              case CacheStrategy.replaceByNew:
-                if (queuedKeys.isNotEmpty) {
-                  final oldestKey = queuedKeys.reduce(min);
-                  await _queueStore.record(oldestKey).delete(txn);
-                  queuedKeys.remove(oldestKey);
-                }
-            }
-          }
-
-          _sequenceKey++;
-          await _queueStore.record(_sequenceKey).put(txn, event.toJson());
-          queuedKeys.add(_sequenceKey);
-        }
-      });
+      await operation;
     } finally {
-      _bufferFlushInProgress = false;
+      if (identical(_bufferFlushOperation, operation)) {
+        _bufferFlushOperation = null;
+      }
     }
+  }
+
+  Future<void> _saveMemoryBufferSnapshot() async {
+    final buffer = List<EventMessage>.of(_memoryBuffer);
+
+    await _db.transaction((txn) async {
+      final queuedKeys =
+          (await _queueStore.find(txn)).map((record) => record.key).toList();
+
+      for (var event in buffer) {
+        if (queuedKeys.length >= _maxStoredRecords) {
+          switch (_cacheStrategy) {
+            case CacheStrategy.keepOld:
+              continue;
+            case CacheStrategy.replaceByNew:
+              if (queuedKeys.isNotEmpty) {
+                final oldestKey = queuedKeys.reduce(min);
+                await _queueStore.record(oldestKey).delete(txn);
+                queuedKeys.remove(oldestKey);
+              }
+          }
+        }
+
+        _sequenceKey++;
+        await _queueStore.record(_sequenceKey).put(txn, event.toJson());
+        queuedKeys.add(_sequenceKey);
+      }
+    });
+
+    _memoryBuffer.removeRange(0, buffer.length);
   }
 
   Future<void> _processQueue() async {
@@ -319,11 +337,18 @@ class ReliableBatchQueue {
   Future<Object?> _flush({
     int? count,
     bool scheduleRetry = true,
+    bool closing = false,
   }) async {
-    if (_closing) return StateError('Queue is closing, cannot flush.');
+    if (_closing && !closing) {
+      return StateError('Queue is closing, cannot flush.');
+    }
     if (_flushing) return StateError('A flush is already in progress.');
-    if (_flushLocked) return StateError('A flush retry is pending.');
+    if (_flushLocked && !closing) {
+      return StateError('A flush retry is pending.');
+    }
     _flushing = true;
+    final flushCompleted = Completer<void>();
+    _activeFlushCompleted = flushCompleted.future;
 
     try {
       final Iterable<EventMessage> batch = await _prepareBatch(count);
@@ -353,6 +378,10 @@ class ReliableBatchQueue {
       return err;
     } finally {
       _flushing = false;
+      flushCompleted.complete();
+      if (identical(_activeFlushCompleted, flushCompleted.future)) {
+        _activeFlushCompleted = null;
+      }
     }
     return null;
   }
@@ -362,13 +391,21 @@ class ReliableBatchQueue {
     _closing = true;
     _flushTimer?.cancel();
     _retryTimer?.cancel();
-    // Flush any remaining events in memory buffer
     await saveMemoryBuffer();
+
+    final activeFlush = _activeFlushCompleted;
+    if (activeFlush != null) {
+      await activeFlush;
+    }
+
     if (_autoFlush) {
-      // Send any pending batches
       try {
-        if (!_flushing) {
-          await _flush(scheduleRetry: false);
+        while (await _hasStoredRecords()) {
+          final result = await _flush(
+            scheduleRetry: false,
+            closing: true,
+          );
+          if (result != null) break;
         }
       } catch (e) {
         ConsoleOutput().output(PrettyPrinter().log(LogEvent(
@@ -379,5 +416,11 @@ class ReliableBatchQueue {
     _retryTimer?.cancel();
     _retryTimer = null;
     await _db.close();
+  }
+
+  Future<bool> _hasStoredRecords() async {
+    final queued = await _queueStore.query().count(_db);
+    final processing = await _processingStore.query().count(_db);
+    return queued > 0 || processing > 0;
   }
 }

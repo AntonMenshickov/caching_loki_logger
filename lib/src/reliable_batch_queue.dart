@@ -76,7 +76,7 @@ class ReliableBatchQueue {
   Timer? _retryTimer;
 
   // Memory buffer for performance optimization
-  static const int _bufferSize = 50;
+  static const int _bufferSize = 10;
   final List<EventMessage> _memoryBuffer = [];
   Future<void>? _bufferFlushOperation;
   Future<void>? _activeFlushCompleted;

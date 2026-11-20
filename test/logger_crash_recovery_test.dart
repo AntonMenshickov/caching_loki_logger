@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 import 'support/fake_loki_server.dart';
 
 void main() {
-  group('multi-threaded logger crash recovery', () {
+  group('logger crash recovery', () {
     test('recovers persisted entries after abrupt process termination',
         () async {
       final server = await FakeLokiServer.start();

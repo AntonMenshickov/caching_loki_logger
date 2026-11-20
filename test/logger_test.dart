@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:loki_logger/loki_logger.dart';
-import 'package:loki_logger/src/isolate_logger_connection.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:path/path.dart' as p;
@@ -297,6 +295,47 @@ void main() {
   });
 
   group('Loki structured metadata', () {
+    test('attaches isolate label as structured metadata', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tempDirectory = await Directory.systemTemp.createTemp(
+        'loki_logger_isolate_label_',
+      );
+      final payloadCompleter = Completer<Map<String, dynamic>>();
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        payloadCompleter.complete(jsonDecode(body) as Map<String, dynamic>);
+      });
+      final logger = LokiLogger(
+        isolateLabel: 'workmanager',
+        output: _NoopOutput(),
+        config: LokiConfig(
+          host: 'http://${server.address.address}:${server.port}',
+          batchQueueOptions: ReliableBatchQueueOptions(
+            storagePath: tempDirectory.path,
+            autoFlush: false,
+          ),
+        ),
+      );
+
+      try {
+        await logger.init();
+        logger.i('task completed');
+        await logger.flushMemoryBuffer();
+        await logger.flush();
+
+        final payload = await payloadCompleter.future;
+        final stream = (payload['streams'] as List<dynamic>).single;
+        final value = (stream['values'] as List<dynamic>).single;
+        expect(value[2], {'isolate': 'workmanager'});
+      } finally {
+        await logger.dispose();
+        await server.close(force: true);
+        await tempDirectory.delete(recursive: true);
+      }
+    });
+
     test('attaches persistent metadata and applies runtime updates', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final tempDirectory = await Directory.systemTemp.createTemp(
@@ -525,227 +564,6 @@ void main() {
     });
   });
 
-  group('multi-threaded LokiLogger', () {
-    test('times out when an isolate port never replies', () async {
-      final port = ReceivePort();
-      final sendPort = port.sendPort;
-      port.close();
-
-      await expectLater(
-        IsolateLoggerConnection.requestPort(
-          sendPort,
-          {'type': 'ping'},
-          timeout: const Duration(milliseconds: 20),
-        ),
-        throwsA(isA<TimeoutException>()),
-      );
-    });
-
-    test('reuses a logger isolate registered by another logger', () async {
-      final nameServer = _TestIsolateNameServer();
-      final tempDirectory = await Directory.systemTemp.createTemp(
-        'loki_logger_isolate_',
-      );
-      final config = LokiConfig(
-        host: 'http://localhost:3100',
-        batchQueueOptions: ReliableBatchQueueOptions(
-          storagePath: tempDirectory.path,
-        ),
-      );
-      final logger = LokiLogger(
-        multiThreaded: true,
-        isolateNameServer: nameServer,
-        config: config,
-      );
-      final secondLogger = LokiLogger(
-        multiThreaded: true,
-        isolateNameServer: nameServer,
-        config: config,
-      );
-
-      try {
-        await Future.wait([
-          logger.init(),
-          logger.init(),
-          secondLogger.init(),
-        ]);
-
-        expect(secondLogger.sendPort, same(logger.sendPort));
-      } finally {
-        await logger.close();
-        await tempDirectory.delete(recursive: true);
-      }
-    });
-
-    test('replaces a stale registered logger port', () async {
-      final nameServer = _TestIsolateNameServer();
-      final stalePort = ReceivePort();
-      final staleSendPort = stalePort.sendPort;
-      nameServer.registerPortWithName(staleSendPort, 'loki_logger');
-      stalePort.close();
-
-      final tempDirectory = await Directory.systemTemp.createTemp(
-        'loki_logger_stale_isolate_',
-      );
-      final config = LokiConfig(
-        host: 'http://localhost:3100',
-        batchQueueOptions: ReliableBatchQueueOptions(
-          storagePath: tempDirectory.path,
-        ),
-      );
-      final logger = LokiLogger(
-        multiThreaded: true,
-        isolateNameServer: nameServer,
-        config: config,
-      );
-      final secondLogger = LokiLogger(
-        multiThreaded: true,
-        isolateNameServer: nameServer,
-        config: config,
-      );
-
-      try {
-        await Future.wait([logger.init(), secondLogger.init()]);
-
-        expect(logger.sendPort, isNot(same(staleSendPort)));
-        expect(secondLogger.sendPort, same(logger.sendPort));
-      } finally {
-        await logger.close();
-        await tempDirectory.delete(recursive: true);
-      }
-    });
-
-    test('sends connected logger levels as primitive values', () async {
-      final receivePort = ReceivePort();
-      final message = receivePort.first.then((rawMessage) => rawMessage as Map);
-      final logger = LokiLogger.connect(
-        receivePort.sendPort,
-        output: _NoopOutput(),
-      );
-
-      try {
-        logger.i('connected message');
-        expect((await message)['level'], Level.info.value);
-      } finally {
-        receivePort.close();
-      }
-    });
-
-    test('routes connected logger facades through the same isolate', () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final tempDirectory = await Directory.systemTemp.createTemp(
-        'loki_logger_isolate_',
-      );
-      final requests = List.generate(
-        4,
-        (_) => Completer<Map<String, dynamic>>(),
-      );
-      var requestCount = 0;
-      server.listen((request) async {
-        final body = await utf8.decoder.bind(request).join();
-        request.response.statusCode = HttpStatus.noContent;
-        await request.response.close();
-        final payload = jsonDecode(body) as Map<String, dynamic>;
-        if (requestCount < requests.length) {
-          requests[requestCount].complete(payload);
-        }
-        requestCount++;
-      });
-      final logger = LokiLogger(
-        multiThreaded: true,
-        config: LokiConfig(
-          host: 'http://${server.address.address}:${server.port}',
-          metadata: const {'service': 'app'},
-          batchQueueOptions: ReliableBatchQueueOptions(
-            storagePath: tempDirectory.path,
-            batchSize: 1,
-            flushInterval: const Duration(hours: 1),
-          ),
-        ),
-      );
-
-      try {
-        await logger.init();
-        final connectedLogger = LokiLogger.connect(
-          logger.sendPort!,
-          name: 'background-worker',
-          isolateLabel: 'workmanager',
-          filter: LevelFilter(Level.trace),
-          printer: SimplePrinter(),
-          output: _NoopOutput(),
-        );
-        connectedLogger.addLabels({'worker': 'workmanager'});
-        connectedLogger.addMetadata({'taskId': 'task-1'});
-        connectedLogger.i(
-          'message from background isolate',
-          null,
-          null,
-          null,
-          {'isolate': 'custom-value'},
-        );
-
-        final secondLogger = LokiLogger.connect(
-          logger.sendPort!,
-          isolateLabel: 'flutter_background_service',
-          filter: LevelFilter(Level.trace),
-          printer: SimplePrinter(),
-          output: _NoopOutput(),
-        );
-        secondLogger.i('message from another background isolate');
-        connectedLogger.removeMetadata('taskId');
-        connectedLogger.i('message after removing metadata');
-        connectedLogger.resetMetadata();
-        connectedLogger.i('message after resetting metadata');
-
-        final payloads = await Future.wait(
-          requests.map((request) => request.future.timeout(
-                const Duration(seconds: 5),
-              )),
-        );
-        final firstPayload = payloads[0];
-        final secondPayload = payloads[1];
-        final thirdPayload = payloads[2];
-        final fourthPayload = payloads[3];
-        final firstStream = (firstPayload['streams'] as List<dynamic>).single;
-        final secondStream = (secondPayload['streams'] as List<dynamic>).single;
-        final thirdStream = (thirdPayload['streams'] as List<dynamic>).single;
-        final fourthStream = (fourthPayload['streams'] as List<dynamic>).single;
-        final firstLabels = firstStream['stream'] as Map<String, dynamic>;
-        final secondLabels = secondStream['stream'] as Map<String, dynamic>;
-
-        expect(firstLabels['worker'], 'workmanager');
-        expect(firstLabels['logger'], 'background-worker');
-        expect(firstLabels.containsKey('isolate'), isFalse);
-        expect(secondLabels.containsKey('isolate'), isFalse);
-        expect(firstStream['values'].single[2], {
-          'service': 'app',
-          'taskId': 'task-1',
-          'isolate': 'workmanager',
-        });
-        expect(secondStream['values'].single[2], {
-          'service': 'app',
-          'taskId': 'task-1',
-          'isolate': 'flutter_background_service',
-        });
-        expect(thirdStream['values'].single[2], {
-          'service': 'app',
-          'isolate': 'workmanager',
-        });
-        expect(fourthStream['values'].single[2], {
-          'isolate': 'workmanager',
-        });
-        expect(
-          firstStream['values'].single[1],
-          'message from background isolate',
-        );
-      } finally {
-        await logger.close();
-        await server.close(force: true);
-        await tempDirectory.delete(recursive: true);
-      }
-    });
-  });
-
   group('LokiLogger flush methods', () {
     test('flushes the memory buffer and sends logs', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -784,45 +602,7 @@ void main() {
       }
     });
 
-    test('forwards flush methods through the logger isolate', () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final tempDirectory = await Directory.systemTemp.createTemp(
-        'loki_logger_flush_',
-      );
-      var requestCount = 0;
-      server.listen((request) async {
-        await utf8.decoder.bind(request).join();
-        requestCount++;
-        request.response.statusCode = HttpStatus.noContent;
-        await request.response.close();
-      });
-      final logger = LokiLogger(
-        multiThreaded: true,
-        config: LokiConfig(
-          host: 'http://${server.address.address}:${server.port}',
-          batchQueueOptions: ReliableBatchQueueOptions(
-            storagePath: tempDirectory.path,
-            autoFlush: false,
-          ),
-        ),
-      );
-
-      try {
-        await logger.init();
-        logger.i('flush test');
-
-        await logger.flushMemoryBuffer();
-        await logger.flush();
-
-        expect(requestCount, 1);
-      } finally {
-        await logger.dispose();
-        await server.close(force: true);
-        await tempDirectory.delete(recursive: true);
-      }
-    });
-
-    test('updates autoFlush through the logger isolate', () async {
+    test('updates autoFlush', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final tempDirectory = await Directory.systemTemp.createTemp(
         'loki_logger_auto_flush_',
@@ -835,7 +615,6 @@ void main() {
         await request.response.close();
       });
       final logger = LokiLogger(
-        multiThreaded: true,
         config: LokiConfig(
           host: 'http://${server.address.address}:${server.port}',
           batchQueueOptions: ReliableBatchQueueOptions(
@@ -936,28 +715,4 @@ void main() {
 class _NoopOutput extends LogOutput {
   @override
   void output(List<String> lines) {}
-}
-
-class _TestIsolateNameServer implements LokiIsolateNameServer {
-  final Map<String, SendPort> _ports = {};
-
-  @override
-  SendPort? lookupPortByName(String name) => _ports[name];
-
-  @override
-  bool registerPortWithName(SendPort port, String name) {
-    if (_ports.containsKey(name)) return false;
-    _ports[name] = port;
-    return true;
-  }
-
-  @override
-  bool removePortNameMapping(String name) => _ports.remove(name) != null;
-
-  @override
-  bool removePortNameMappingIfMatches(String name, SendPort expectedPort) {
-    if (_ports[name] != expectedPort) return false;
-    _ports.remove(name);
-    return true;
-  }
 }

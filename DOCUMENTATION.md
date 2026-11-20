@@ -24,9 +24,6 @@ class LokiLogger {
   final String? name;
   final String? isolateLabel;
   final LokiConfig? config;
-  final bool multiThreaded;
-  final LokiIsolateNameServer? isolateNameServer;
-  final String isolateName;
   
   // Constructor and methods...
 }
@@ -39,10 +36,9 @@ class LokiLogger {
 - **printer**: Formats log events into strings
 - **output**: Handles where the formatted logs are sent (e.g., console)
 - **name**: Optional name for the logger instance
-- **isolateLabel**: Optional source name added to Loki structured metadata
+- **isolateLabel**: Optional source name shown in local output and added to
+  structured Loki metadata as `isolate`
 - **config**: Optional configuration for connecting to a Loki server
-- **multiThreaded**: Runs Loki database and network operations in a dedicated isolate
-- **isolateNameServer** / **isolateName**: Configure discovery of a shared logger isolate
 
 The local `filter` only controls printer/output. Loki delivery has an independent
 minimum level configured by `LokiConfig.logFilter`.
@@ -57,9 +53,6 @@ LokiLogger({
   LogFilter? filter,
   LogPrinter? printer,
   LogOutput? output,
-  bool multiThreaded = false,
-  LokiIsolateNameServer? isolateNameServer,
-  String isolateName = 'loki_logger',
 });
 ```
 
@@ -290,51 +283,6 @@ try {
 ```
 
 In this scenario, logs will be both printed to the console and sent to the Loki server.
-
-### Scenario 4: Sharing Loki access through a logger isolate
-
-Enable `multiThreaded` to run the Loki client, persistent queue, and network
-requests in a dedicated isolate. The default (`false`) keeps the existing
-single-isolate behavior.
-
-```dart
-final logger = LokiLogger(
-  multiThreaded: true,
-  config: LokiConfig(
-    host: 'https://loki.example.com',
-    batchQueueOptions: const ReliableBatchQueueOptions(
-      storagePath: '/path/to/app/documents',
-    ),
-  ),
-);
-
-await logger.init();
-
-// Pass this port to other isolates in the same isolate group.
-final backgroundLogger = LokiLogger.connect(
-  logger.sendPort!,
-  name: 'background',
-  isolateLabel: 'workmanager',
-);
-backgroundLogger.i('Work completed');
-
-await logger.close();
-```
-
-Alternatively, provide the same `LokiIsolateNameServer` adapter and
-`isolateName` to each logger; later initializations then reuse the registered
-backend. In Flutter, the adapter can wrap `dart:ui`'s `IsolateNameServer`.
-The adapter must also implement `removePortNameMappingIfMatches` to prevent
-stale-port cleanup from deleting a newer registration. Flutter's public
-`IsolateNameServer` API does not provide atomic conditional removal, so adapter
-implementations must coordinate registration changes.
-Set a distinct `isolateLabel` on each facade to add its source name to the Loki
-`isolate` structured metadata field automatically; this value takes precedence
-over an `isolate` value in configured or per-call metadata. The default console
-printers display it beside the logger name as well.
-Like `IsolatedHive`, isolate ports do not cross Flutter engine boundaries.
-Background plugins running in separate engines need an application-provided
-native/platform bridge to reach the same logger isolate.
 
 ## Best Practices
 

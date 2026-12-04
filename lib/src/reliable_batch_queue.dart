@@ -4,7 +4,6 @@ import 'dart:math';
 
 import 'package:loki_logger/loki_logger.dart';
 import 'package:loki_logger/src/loki_sender.dart';
-import 'package:loki_logger/src/model/event_message.dart';
 import 'package:path/path.dart';
 import 'package:sembast/sembast.dart';
 import 'package:sembast/sembast_io.dart';

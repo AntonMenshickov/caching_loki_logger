@@ -151,6 +151,62 @@ LokiConfig(
 );
 ```
 
+### Send-time labels and metadata
+
+`sendContextBuilder` is called for each cached `EventMessage` immediately
+before it is added to a Loki HTTP request. It can add stream labels or
+structured metadata based on the event timestamp or the application's current
+configuration. It does not modify the cached event or replace
+`EventMessage.timestamp`.
+
+```dart
+final offlineThreshold = Duration(hours: 24);
+
+final logger = LokiLogger(
+  config: LokiConfig(
+    host: 'https://loki.example.com',
+    replaceTimestamp: false,
+    batchQueueOptions: const ReliableBatchQueueOptions(
+      storagePath: '/path/to/app/documents',
+    ),
+    sendContextBuilder: (event) {
+      final eventTime = DateTime.fromMicrosecondsSinceEpoch(
+        event.timestamp ~/ 1000,
+        isUtc: true,
+      );
+      final age = DateTime.now().toUtc().difference(eventTime);
+
+      if (age < offlineThreshold) {
+        return const LokiSendContext(labels: {});
+      }
+
+      final utcHour =
+          '${eventTime.year.toString().padLeft(4, '0')}-'
+          '${eventTime.month.toString().padLeft(2, '0')}-'
+          '${eventTime.day.toString().padLeft(2, '0')}'
+          'T${eventTime.hour.toString().padLeft(2, '0')}Z';
+
+      return LokiSendContext(
+        labels: {'offline_hour': utcHour},
+        metadata: {'sync_source': 'offline_cache'},
+      );
+    },
+  ),
+);
+```
+
+For this example, old events are grouped into values such as
+`offline_hour="2026-11-27T06Z"` and
+`offline_hour="2026-11-27T07Z"`. Records in separate UTC hours are sent as
+separate Loki streams in the same push request. The original nanosecond
+timestamp is preserved, so Grafana queries can still find the entry by its
+event time.
+
+Use `replaceTimestamp: false` when the original event time must be preserved.
+Callback labels are merged over `EventMessage.labels`; callback metadata is
+merged over `EventMessage.metadata`. Callback results should be deterministic
+because a failed or retried HTTP request may prepare the same event again.
+
 ### Dynamic Label Management
 
 You can add, remove, or reset labels at runtime. Reserve labels for stable

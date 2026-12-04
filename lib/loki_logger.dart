@@ -7,3 +7,4 @@ export 'src/logger.dart';
 export 'src/loki_client.dart';
 export 'src/loki_config.dart';
 export 'src/reliable_batch_queue.dart';
+export 'src/model/event_message.dart';

@@ -172,6 +172,78 @@ This method:
 - **basicAuth**: Basic authentication credentials to access Loki over HTTP (optional)
 - **bearerToken**: Bearer token for Loki HTTP authentication (optional)
 
+### Send-time labels and metadata
+
+`sendContextBuilder` receives the cached `EventMessage` immediately before it
+is sent. The callback can inspect `event.timestamp` and return additional
+labels and metadata:
+
+```dart
+typedef LokiSendContextBuilder =
+    LokiSendContext Function(EventMessage event);
+
+class LokiSendContext {
+  const LokiSendContext({
+    this.labels,
+    this.metadata,
+  });
+
+  final Map<String, String>? labels;
+  final Map<String, String>? metadata;
+}
+```
+
+The callback is useful for offline-cached logs that must be split into
+UTC-hour streams:
+
+```dart
+const offlineThreshold = Duration(hours: 24);
+
+LokiConfig(
+  host: 'https://loki.example.com',
+  replaceTimestamp: false,
+  batchQueueOptions: const ReliableBatchQueueOptions(
+    storagePath: '/path/to/app/documents',
+  ),
+  sendContextBuilder: (event) {
+    final eventTime = DateTime.fromMicrosecondsSinceEpoch(
+      event.timestamp ~/ 1000,
+      isUtc: true,
+    );
+    final age = DateTime.now().toUtc().difference(eventTime);
+
+    if (age < offlineThreshold) {
+      return const LokiSendContext(labels: {});
+    }
+
+    final utcHour =
+        '${eventTime.year.toString().padLeft(4, '0')}-'
+        '${eventTime.month.toString().padLeft(2, '0')}-'
+        '${eventTime.day.toString().padLeft(2, '0')}'
+        'T${eventTime.hour.toString().padLeft(2, '0')}Z';
+
+    return LokiSendContext(
+      labels: {'offline_hour': utcHour},
+      metadata: {'sync_source': 'offline_cache'},
+    );
+  },
+);
+```
+
+Merging behavior:
+
+- Added labels are merged over labels already stored in `EventMessage`.
+- Added metadata is merged over metadata already stored in `EventMessage`.
+- If callback labels or metadata contain the same key as the event, callback
+  values win.
+- `EventMessage.timestamp`, `EventMessage.message`, and the cache record remain
+  unchanged.
+- One HTTP push may contain separate streams for different UTC hours.
+- The callback is not applied while the event is being logged or cached. It is
+  applied only while preparing the push request.
+- Callback logic should be deterministic because retries prepare the same
+  cached event again.
+
 ## Usage Scenarios
 
 ### Scenario 1: Using LokiLogger for Local Logging Only

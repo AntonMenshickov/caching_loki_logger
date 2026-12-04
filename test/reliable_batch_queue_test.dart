@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:loki_logger/loki_logger.dart';
 import 'package:loki_logger/src/loki_sender.dart';
-import 'package:loki_logger/src/model/event_message.dart';
 import 'package:test/test.dart';
 
 import 'support/fake_loki_server.dart';

@@ -30,16 +30,23 @@ class LokiSender {
     try {
       final streams = <String, _LokiStreamBatch>{};
       for (final log in logs) {
-        final labels = _canonicalizeLabels(log.labels);
+        final sendContext = config.sendContextBuilder?.call(log);
+        final labels = _canonicalizeLabels({
+          ...log.labels,
+          ...?sendContext?.labels,
+        });
         final streamKey = jsonEncode(labels);
         final stream = streams.putIfAbsent(
           streamKey,
           () => _LokiStreamBatch(labels),
         );
         final value = <Object?>[log.timestamp.toString(), log.message];
-        final metadata = log.metadata;
-        if (metadata != null && metadata.isNotEmpty) {
-          value.add(Map<String, String>.of(metadata));
+        final mergedMetadata = <String, String>{
+          ...?log.metadata,
+          ...?sendContext?.metadata,
+        };
+        if (mergedMetadata.isNotEmpty) {
+          value.add(Map<String, String>.of(mergedMetadata));
         }
         stream.values.add(value);
       }
